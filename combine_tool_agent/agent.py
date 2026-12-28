@@ -2,8 +2,10 @@
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import os
 
-from dotenv import load_dotenv, load_dotenvKolkata
+from dotenv import load_dotenv
+
 from google.adk.agents.llm_agent import Agent
 from google.adk.code_executors import BuiltInCodeExecutor
 from google.adk.tools import google_search
@@ -11,83 +13,142 @@ from google.adk.tools.langchain_tool import LangchainTool
 
 from google.adk.models.google_llm import Gemini
 from google.genai import types
+
 from langchain_tavily import TavilySearch
 
-MODEL = 'gemini-3.5-flash'
+
+# -----------------------------------------
+# 1. Load environment variables
+# -----------------------------------------
 
 load_dotenv(Path(__file__).with_name(".env"), override=True)
 
+# Gemini API authentication
+if not os.getenv("GOOGLE_API_KEY"):
+    raise ValueError(
+        "GOOGLE_API_KEY is missing from your .env file"
+    )
+
+# Tavily API authentication
+if not os.getenv("TAVILY_API_KEY"):
+    raise ValueError(
+        "TAVILY_API_KEY is missing from your .env file"
+    )
+
+
+# -----------------------------------------
+# 2. Gemini model configuration
+# -----------------------------------------
+
+MODEL = "gemini-3.5-flash-lite"
+
 retry_config = types.HttpRetryOptions(
-    attempts=5,
-    initial_delay=1,
+    attempts=3,
+    initial_delay=2,
     exp_base=2,
-    max_delay=20,
+    max_delay=30,
     http_status_codes=[429, 500, 503, 504],
 )
 
 
+# -----------------------------------------
+# 3. Current time tool
+# -----------------------------------------
+
 def get_current_time(timezone: str) -> dict:
-  """Get the current date and time in a given time zone.
+    """Get current date and time for an IANA timezone."""
 
-    Use this whenever the user asks what time it is somewhere.
+    try:
+        now = datetime.now(ZoneInfo(timezone))
 
-    Args:
-        timezone: An IANA time zone name, e.g. "America/New_York",
-            "Europe/London", "Asia/Tokyo", or "Asia/Kolkata".
+        return {
+            "status": "success",
+            "timezone": timezone,
+            "date": now.strftime("%Y-%m-%d"),
+            "time": now.strftime("%H:%M:%S"),
+            "weekday": now.strftime("%A"),
+        }
 
-    Returns:
-        A dict with "status" ("success" or "error"). On success it also has
-        "timezone", "date", "time", and "weekday". On error it has
-        "error_message".
-    """
-  try:
-    now = datetime.now(ZoneInfo(timezone))
-  except ZoneInfoNotFoundError:
-    return {
-        "status": "error",
-        "error_message": (
-            f"Unknown timezone '{timezone}'. Use an IANA name like "
-            "'America/New_York' or 'Europe/London'."
-        ),
-    }
+    except ZoneInfoNotFoundError:
+        return {
+            "status": "error",
+            "error_message": (
+                f"Unknown timezone: {timezone}"
+            ),
+        }
 
-  return {
-      "status": "success",
-      "timezone": timezone,
-      "date": now.strftime("%Y-%m-%d"),
-      "time": now.strftime("%H:%M:%S"),
-      "weekday": now.strftime("%A"),
-  }
-#3 third party tool langchain tavily search ,warped for ADk
 
-tavily_tool=LangchainTool(
-  tool=TavilySearch(max_results=5,topic='general')
+# -----------------------------------------
+# 4. Tavily search tool
+# -----------------------------------------
+
+tavily_search = TavilySearch(
+    max_results=2,
+    topic="general",
+    tavily_api_key=os.environ["TAVILY_API_KEY"],
 )
 
-#4 Agent 
+tavily_tool = LangchainTool(tool=tavily_search)
+
+
+# -----------------------------------------
+# 5. Root agent
+# -----------------------------------------
 
 root_agent = Agent(
-    model=MODEL, retry_options=retry_config,
-    name="root_agent",
-    description=(
-       "A help full assisstent that can search the web ,run python code "
-       'and tell the time anywhere'),
-    instruction=(
-       'Answere question accuracy .\n'
-       '- Use Google Search fro current information and quick checks.\n'
-       '- Use the Tavily search tool when you need more details results'
-       'multiple sources or ehen Google  Sesrch did not give enough'
-       '- write and run pyton code for calculations or data analysis '
-        "You tell users the current time and date for any city or country. "
-        "Translate a place name into an IANA time zone yourself "
-        '(e.g. "New York" -> "America/New_York") and call get_current_time. '
-        "If the return status is 'error', explain the problem and ask the user"
-        " to clarify."
+
+    model=Gemini(
+        model=MODEL,
+        retry_options=retry_config,
     ),
-    tools=[google_search,tavily_tool,get_current_time],
+
+    name="root_agent",
+
+    description=(
+        "A helpful AI assistant that can search "
+        "the web, execute Python code, and tell time "
+        "anywhere in the world."
+    ),
+
+    instruction="""
+    You are a helpful AI assistant.
+
+    Follow these instructions:
+
+    1. Answer questions accurately and clearly.
+
+    2. Use Google Search for current information
+       and quick web searches.
+
+    3. Use Tavily Search when more detailed
+       information or multiple sources are needed.
+
+    4. Use Python code for calculations
+       and data analysis.
+
+    5. When the user asks for the current time,
+       identify the correct IANA timezone.
+
+    6. Call get_current_time with that timezone.
+
+    7. If the timezone tool returns an error,
+       explain the problem and ask the user
+       to clarify the location.
+
+    8. Never invent current information.
+    """,
+
+    tools=[
+        google_search,
+        tavily_tool,
+        get_current_time,
+    ],
+
     code_executor=BuiltInCodeExecutor(),
-    #exccute goes here ,not 
+
     generate_content_config=types.GenerateContentConfig(
-      tool_config=types.ToolConfig(include_server_side_tool_invocations=True)
+        tool_config=types.ToolConfig(
+            include_server_side_tool_invocations=True
+        )
     ),
 )
